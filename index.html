@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>Desenho no Ar com a Mão</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+  <style>
+    body {
+      margin: 0;
+      font-family: Arial, sans-serif;
+      background: #f0f4ff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-start;
+      min-height: 100vh;
+    }
+
+    header {
+      text-align: center;
+      padding: 10px;
+    }
+
+    header h1 {
+      margin: 5px 0;
+      font-size: 20px;
+      color: #333;
+    }
+
+    header p {
+      margin: 0;
+      font-size: 14px;
+      color: #555;
+    }
+
+    #content {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      padding: 10px;
+      width: 100%;
+      max-width: 900px;
+    }
+
+    #videoCanvasContainer {
+      position: relative;
+      width: 640px;
+      max-width: 100%;
+      aspect-ratio: 4 / 3;
+      background: #000;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    #webcamVideo {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    #drawingCanvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    #cursorDot {
+      position: absolute;
+      width: 20px;
+      height: 20px;
+      margin-left: -10px;
+      margin-top: -10px;
+      border-radius: 50%;
+      background: rgba(255, 0, 0, 0.8);
+      pointer-events: none;
+      display: none;
+    }
+
+    #controls {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+      margin-top: 10px;
+    }
+
+    button {
+      padding: 10px 20px;
+      font-size: 16px;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      background: #4a6cff;
+      color: white;
+      transition: background 0.2s;
+    }
+
+    button:hover {
+      background: #3a58d0;
+    }
+
+    #statusMessage {
+      margin-top: 10px;
+      font-size: 14px;
+      color: #333;
+      text-align: center;
+    }
+
+    #hintMessage {
+      margin-top: 5px;
+      font-size: 13px;
+      color: #555;
+      text-align: center;
+      max-width: 600px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Desenho no Ar com a Mão</h1>
+    <p>Mostre o dedo indicador para a câmera e veja o traço aparecer na tela.</p>
+  </header>
+
+  <div id="content">
+    <div id="videoCanvasContainer">
+      <video id="webcamVideo" autoplay playsinline></video>
+      <canvas id="drawingCanvas"></canvas>
+      <div id="cursorDot"></div>
+    </div>
+
+<div id="controls">
+  <button id="toggleDrawButton">Modo desenhar: ON</button>
+  <button id="clearButton">Limpar tela</button>
+  <button id="saveButton">Salvar meu desenho</button>
+</div>
+
+    <div id="statusMessage">Aguardando permissão da câmera…</div>
+    <div id="hintMessage">
+      Dica: mantenha o rosto fora da câmera e aproxime a mão com o dedo indicador esticado.
+      Se possível, use fundo neutro (parede clara).
+    </div>
+  </div>
+
+  <!--
+    IMPORTANTE: usamos type="module" porque vamos importar funções de um arquivo JS externo.
+    Isso segue a forma recomendada de usar @mediapipe/tasks-vision na Web. [web:1][web:19][web:22][web:23]
+  -->
+  <script type="module">
+    import {
+      FilesetResolver,
+      HandLandmarker
+    } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35/vision_bundle.mjs";
+
+	const videoElement = document.getElementById("webcamVideo");
+	const canvasElement = document.getElementById("drawingCanvas");
+	const cursorDot = document.getElementById("cursorDot");
+	const toggleDrawButton = document.getElementById("toggleDrawButton");
+	const clearButton = document.getElementById("clearButton");
+	const saveButton = document.getElementById("saveButton");
+	const statusMessage = document.getElementById("statusMessage");
+	const canvasCtx = canvasElement.getContext("2d");
+
+// Controle se o traço está ligado (true) ou desligado (false)
+let drawingEnabled = true;
+    let handLandmarker = null;
+    let videoStream = null;
+    let lastVideoTime = -1;
+    let lastDrawX = null;
+    let lastDrawY = null;
+
+    function resizeCanvasToContainer() {
+      const container = document.getElementById("videoCanvasContainer");
+      const width = container.clientWidth;
+      const height = container.clientHeight;
+      canvasElement.width = width;
+      canvasElement.height = height;
+    }
+
+    window.addEventListener("resize", resizeCanvasToContainer);
+
+    async function setupWebcam() {
+      try {
+        videoStream = await navigator.mediaDevices.getUserMedia({ video: true });
+        videoElement.srcObject = videoStream;
+
+        await new Promise((resolve) => {
+          videoElement.onloadeddata = () => {
+            resolve();
+          };
+        });
+
+        statusMessage.textContent = "Câmera ligada! Carregando modelo de mão…";
+      } catch (error) {
+        console.error("Erro ao acessar webcam:", error);
+        statusMessage.textContent = "Erro ao acessar a câmera. Verifique permissões.";
+      }
+    }
+
+    async function createHandLandmarker() {
+      const filesetResolver = await FilesetResolver.forVisionTasks(
+        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35/wasm"
+      ); // pasta de arquivos wasm recomendada nos exemplos Web. [web:1][web:19][web:22]
+
+      const modelUrl =
+        "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"; // modelo oficial de mão. [web:1][web:19]
+
+      handLandmarker = await HandLandmarker.createFromOptions(
+        filesetResolver,
+        {
+          baseOptions: {
+            modelAssetPath: modelUrl
+          },
+          runningMode: "VIDEO",
+          numHands: 1
+        }
+      );
+
+      statusMessage.textContent = "Mão pronta! Mostre o dedo indicador para desenhar.";
+    }
+
+    async function processVideoFrame() {
+      if (!handLandmarker || !videoElement.srcObject) {
+        requestAnimationFrame(processVideoFrame);
+        return;
+      }
+
+      if (videoElement.currentTime === lastVideoTime) {
+        requestAnimationFrame(processVideoFrame);
+        return;
+      }
+      lastVideoTime = videoElement.currentTime;
+
+      // Usa o próprio elemento <video> como entrada, seguindo a API detectForVideo. [web:19][web:23]
+      const results = handLandmarker.detectForVideo(
+        videoElement,
+        performance.now()
+      );
+
+      if (results && results.landmarks && results.landmarks.length > 0) {
+        const handLandmarks = results.landmarks[0];
+        const indexFingerTip = handLandmarks[8]; // ponta do dedo indicador. [web:1][web:19]
+
+	const xNorm = indexFingerTip.x;
+	const yNorm = indexFingerTip.y;
+
+	// Corrige o eixo X para não ficar “invertido”
+	const canvasX = (1 - xNorm) * canvasElement.width;
+	const canvasY = yNorm * canvasElement.height;
+
+        cursorDot.style.display = "block";
+        cursorDot.style.left = `${canvasX}px`;
+        cursorDot.style.top = `${canvasY}px`;
+
+        drawLineFollowingFinger(canvasX, canvasY);
+      } else {
+        cursorDot.style.display = "none";
+        lastDrawX = null;
+        lastDrawY = null;
+      }
+
+      requestAnimationFrame(processVideoFrame);
+    }
+
+function drawLineFollowingFinger(currentX, currentY) {
+  // Se o modo desenhar estiver desligado, só atualiza a posição, sem traçar linha
+  if (!drawingEnabled) {
+    lastDrawX = currentX;
+    lastDrawY = currentY;
+    return;
+  }
+
+  if (lastDrawX === null || lastDrawY === null) {
+    lastDrawX = currentX;
+    lastDrawY = currentY;
+    return;
+  }
+
+  canvasCtx.strokeStyle = "#ff0000";
+  canvasCtx.lineWidth = 4;
+  canvasCtx.lineCap = "round";
+
+  canvasCtx.beginPath();
+  canvasCtx.moveTo(lastDrawX, lastDrawY);
+  canvasCtx.lineTo(currentX, currentY);
+  canvasCtx.stroke();
+
+  lastDrawX = currentX;
+  lastDrawY = currentY;
+}
+    function clearCanvas() {
+      canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+      lastDrawX = null;
+      lastDrawY = null;
+    }
+
+    function saveCanvasAsPNG() {
+      const dataUrl = canvasElement.toDataURL("image/png");
+      const link = document.createElement("a");
+      link.href = dataUrl;
+      link.download = "meu_desenho.png";
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+function toggleDrawingMode() {
+  // Alterna entre true e false
+  drawingEnabled = !drawingEnabled;
+
+  if (drawingEnabled) {
+    toggleDrawButton.textContent = "Modo desenhar: ON";
+    toggleDrawButton.style.background = "#4a6cff";
+  } else {
+    toggleDrawButton.textContent = "Modo desenhar: OFF";
+    toggleDrawButton.style.background = "#999999";
+    // Quando desligar o modo, “levanta o pincel”
+    lastDrawX = null;
+    lastDrawY = null;
+  }
+}
+	toggleDrawButton.addEventListener("click", toggleDrawingMode);
+	clearButton.addEventListener("click", clearCanvas);
+	saveButton.addEventListener("click", saveCanvasAsPNG);
+
+    async function init() {
+      resizeCanvasToContainer();
+      await setupWebcam();
+      await createHandLandmarker();
+      requestAnimationFrame(processVideoFrame);
+    }
+
+    window.addEventListener("load", () => {
+      init();
+    });
+  </script>
+</body>
+</html>
